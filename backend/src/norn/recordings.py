@@ -167,10 +167,12 @@ class Library:
         kind: str | None = None,
         trigger: str | None = None,
         pictures: int | None = None,
+        oldest: bool = False,
     ) -> list[Recording]:
-        """Recordings, newest first. `since` and `until` (naive, local) keep the ones that overlap;
-        `trigger` is a trigger or `clips` (videos a trigger started); `pictures` thins the pictures
-        of each camera to about that many, evenly over the time, so a timeline stays light."""
+        """Recordings, newest first (`oldest`: oldest first). `since` and `until` (naive, local)
+        keep the ones that overlap; `trigger` is a trigger or `clips` (videos a trigger started);
+        `pictures` thins the pictures of each camera to about that many, evenly over the time, so
+        a timeline stays light."""
         found: list[Recording] = []
         for cam in [camera] if camera else self.cameras():
             for d in [day] if day else self.days(cam):
@@ -190,7 +192,7 @@ class Library:
             found = [r for r in found if r.kind == "video" and r.trigger != "continuous"]
         elif trigger:
             found = [r for r in found if r.trigger == trigger]
-        found.sort(key=lambda r: r.start, reverse=True)
+        found.sort(key=lambda r: r.start, reverse=not oldest)
         if pictures:
             found = _thin(found, pictures)
         return found[:limit]

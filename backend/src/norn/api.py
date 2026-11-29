@@ -577,11 +577,13 @@ def create_app(settings: Settings, hub: Hub | None = None) -> FastAPI:
         kind: Literal["video", "picture"] | None = None,
         trigger: str | None = Query(None, pattern=r"^[a-z0-9-]{1,32}$"),
         pictures: int | None = Query(None, ge=1, le=5000),
+        oldest: bool = False,
     ) -> dict[str, Any]:
-        """Recordings, newest first. `since`/`until` (ISO times) keep the ones that overlap the
-        range; `trigger` filters (`clips`: videos a trigger started); `pictures` thins pictures to
-        about that many per camera. `truncated` says that `limit` cut the list."""
-        args = (camera, day, limit + 1, _local(since), _local(until), kind, trigger, pictures)
+        """Recordings, newest first (`oldest`: oldest first, so `since` with `limit=1` is the next
+        one). `since`/`until` (ISO times) keep the ones that overlap the range; `trigger` filters
+        (`clips`: videos a trigger started); `pictures` thins pictures to about that many per
+        camera. `truncated` says that `limit` cut the list."""
+        args = (camera, day, limit + 1, _local(since), _local(until), kind, trigger, pictures, oldest)
         try:
             items = await asyncio.to_thread(hub.library.list, *args)
             # What is being recorded right now: the continuous files in the temporary storage.
@@ -594,7 +596,7 @@ def create_app(settings: Settings, hub: Hub | None = None) -> FastAPI:
         retention = hub.config.recording.retention_days
         found = [{**r.to_json(retention), "live": True} for r in live]
         found += [r.to_json(retention) for r in items]
-        found.sort(key=lambda r: r["start"], reverse=True)
+        found.sort(key=lambda r: r["start"], reverse=not oldest)
         return {"recordings": found[:limit], "days": days, "truncated": len(found) > limit}
 
     def circle_or_404(circle_id: str) -> None:

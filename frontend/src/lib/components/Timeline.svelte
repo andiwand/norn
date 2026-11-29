@@ -12,6 +12,14 @@
 	import TriggerIcon from './TriggerIcon.svelte';
 	import Moment, { type TimelineItem as Item } from './Moment.svelte';
 	import { triggerLabel } from '../format';
+	import {
+		HOUR,
+		SCALES,
+		formatAt as formatMoment,
+		tickLabel,
+		ticks as timeTicks,
+		windowTitle
+	} from '../timeline';
 
 	let {
 		cameras,
@@ -22,15 +30,6 @@
 		onopen: (r: Recording, at: number) => void;
 	} = $props();
 
-	const HOUR = 3_600_000;
-	const SCALES = [
-		{ label: '1 h', span: HOUR },
-		{ label: '6 h', span: 6 * HOUR },
-		{ label: 'Day', span: 24 * HOUR },
-		{ label: 'Week', span: 7 * 24 * HOUR }
-	];
-	// Tick steps in minutes; the first that gives no more labels than fit.
-	const STEPS = [5, 15, 20, 30, 60, 120, 180, 360, 480, 720, 1440, 2880];
 	const PICTURES = 600; // the server thins pictures to about this many per camera and request
 	const BUCKETS = 400; // picture marks per row: more would not show anyway
 
@@ -192,58 +191,8 @@
 		});
 	});
 
-	// Tick marks on the local clock, counted in calendar steps, so they stay on round times
-	// across a change to or from summer time.
-	const ticks = $derived.by(() => {
-		// About 72 px per label (a time like "07:00 PM"), at most 8: on a phone fewer, so they
-		// don't run into each other.
-		const fit = Math.max(2, Math.min(8, Math.floor(laneWidth / 72)));
-		const step = STEPS.find((m) => span / (m * 60_000) <= fit) ?? STEPS[STEPS.length - 1];
-		const d = new Date(start);
-		const advance = () => {
-			if (step >= 1440) d.setDate(d.getDate() + step / 1440);
-			else if (step >= 60) d.setHours(d.getHours() + step / 60);
-			else d.setMinutes(d.getMinutes() + step);
-		};
-		if (step >= 1440) d.setHours(0, 0, 0, 0);
-		else if (step >= 60) {
-			d.setMinutes(0, 0, 0);
-			d.setHours(Math.floor(d.getHours() / (step / 60)) * (step / 60));
-		} else {
-			d.setSeconds(0, 0);
-			d.setMinutes(Math.floor(d.getMinutes() / step) * step);
-		}
-		const list: number[] = [];
-		while (d.getTime() <= end && list.length < 50) {
-			if (d.getTime() >= start) list.push(d.getTime());
-			advance();
-		}
-		return { list, step };
-	});
-
-	function tickLabel(at: number, step: number): string {
-		const d = new Date(at);
-		const midnight = d.getHours() === 0 && d.getMinutes() === 0;
-		if (step >= 1440 || midnight) {
-			return d.toLocaleDateString([], { weekday: 'short', day: 'numeric' });
-		}
-		return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-	}
-
-	function formatAt(ms: number): string {
-		return new Date(ms).toLocaleString([], {
-			weekday: 'short',
-			hour: '2-digit',
-			minute: '2-digit',
-			second: span <= HOUR ? '2-digit' : undefined
-		});
-	}
-
-	const title = $derived.by(() => {
-		const day = (ms: number) =>
-			new Date(ms).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
-		return day(start) === day(end) ? day(start) : `${day(start)} – ${day(end)}`;
-	});
+	const formatAt = (ms: number) => formatMoment(ms, span);
+	const title = $derived(windowTitle(start, end));
 
 	// Moving and zooming keep the playhead where it is on the screen.
 	function move(by: number) {
@@ -271,6 +220,7 @@
 	// a click without dragging opens what is under it.
 	let lane = $state<HTMLElement>();
 	let laneWidth = $state(600);
+	const ticks = $derived(timeTicks(start, end, laneWidth));
 	// Where the playhead's time sits on the axis, in pixels (kept off the edges, like its CSS).
 	const headLabelX = $derived(Math.min(Math.max(44, head * laneWidth), laneWidth - 44));
 	let drag: {
@@ -418,12 +368,7 @@
 			>
 		{/if}
 		<div class="ml-auto flex items-center gap-2">
-			<PeriodPicker
-				options={SCALES.map((scale) => [scale.span, scale.label] as const)}
-				value={span}
-				onpick={setScale}
-				label="Scale"
-			/>
+			<PeriodPicker options={SCALES} value={span} onpick={setScale} label="Scale" />
 			<button class="chip {newest ? 'chip-active' : ''}" aria-pressed={newest} onclick={now}
 				>Now</button
 			>

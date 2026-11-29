@@ -1,6 +1,8 @@
 <script lang="ts">
-	import { urls, type ClipObjects, type Recording } from '../api';
+	import { api, urls, type ClipObjects, type Recording } from '../api';
 	import ObjectBoxes from './ObjectBoxes.svelte';
+	import PictureTimeline from './PictureTimeline.svelte';
+	import { startOf } from '../timeline';
 	import ScanEye from '@lucide/svelte/icons/scan-eye';
 	import { deleteRecording } from '../recordings.svelte';
 	import {
@@ -33,7 +35,8 @@
 		/** Where to start playing, in seconds from the start of the video. */
 		at?: number;
 		/** The recordings this one belongs to (an event's clips, in order): previous and next
-		 * buttons, and each video plays on into the next one. */
+		 * buttons, and each video plays on into the next one. A picture ignores it: it steps
+		 * through its camera's pictures. */
 		list?: Recording[];
 		ondeleted?: (r: Recording) => void;
 		/** It was pinned or unpinned: the new state. */
@@ -74,6 +77,57 @@
 	const next = $derived(index >= 0 ? list?.[index + 1] : undefined);
 	function go(r: Recording | undefined) {
 		if (r) recording = r;
+	}
+
+	// A picture: the camera's picture before and after it, asked of the server (they may be
+	// days apart), and loaded ahead so stepping through them is instant. Undefined: not known yet.
+	const isPicture = $derived(recording?.kind === 'picture');
+	let before = $state<Recording | null | undefined>(undefined);
+	let after = $state<Recording | null | undefined>(undefined);
+	let neighbours: Promise<void> = Promise.resolve();
+	$effect(() => {
+		const r = recording;
+		before = after = undefined;
+		if (!r || r.kind !== 'picture') return;
+		let gone = false;
+		const t = startOf(r);
+		const ask = (from: 'before' | 'after') =>
+			api
+				.recordings({
+					camera: r.camera,
+					kind: 'picture',
+					limit: 1,
+					...(from === 'before'
+						? { until: new Date(t - 500).toISOString() }
+						: { since: new Date(t + 500).toISOString(), oldest: true })
+				})
+				.then((data) => data.recordings[0] ?? null)
+				.catch(() => null);
+		neighbours = Promise.all([ask('before'), ask('after')]).then(([b, a]) => {
+			if (gone) return;
+			before = b;
+			after = a;
+			for (const x of [b, a]) if (x) new Image().src = urls.recording(x);
+		});
+		return () => {
+			gone = true;
+		};
+	});
+	async function step(to: 'before' | 'after') {
+		const r = recording;
+		await neighbours;
+		if (recording !== r) return; // something else opened meanwhile
+		go((to === 'before' ? before : after) ?? undefined);
+	}
+
+	// The arrow keys step too (not while the video player has the keys: it seeks with them).
+	function keydown(e: KeyboardEvent) {
+		if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+		if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+		if ((e.target as Element).closest('video, input, select, textarea')) return;
+		e.preventDefault();
+		if (isPicture) step(e.key === 'ArrowLeft' ? 'before' : 'after');
+		else go(e.key === 'ArrowLeft' ? previous : next);
 	}
 
 	// What Norn's AI found during the clip, drawn over the video as it plays (not burnt into it).
@@ -125,6 +179,7 @@
 	bind:this={dialog}
 	onclose={() => (recording = null)}
 	onclick={(e) => e.target === dialog && dialog.close()}
+	onkeydown={keydown}
 	class="m-auto w-[min(100vw-2rem,64rem)] max-w-none rounded-2xl border border-line bg-surface p-0 text-text shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm"
 >
 	{#if recording}
@@ -149,7 +204,22 @@
 				{/if}
 			</div>
 			<div class="flex shrink-0 items-center gap-1">
-				{#if list && index >= 0 && list.length > 1}
+				{#if isPicture}
+					<button
+						class="icon-btn"
+						onclick={() => step('before')}
+						disabled={before === null}
+						aria-label="Previous picture"
+						title="Previous picture (←)"><ChevronLeft class="size-5" /></button
+					>
+					<button
+						class="icon-btn"
+						onclick={() => step('after')}
+						disabled={after === null}
+						aria-label="Next picture"
+						title="Next picture (→)"><ChevronRight class="size-5" /></button
+					>
+				{:else if list && index >= 0 && list.length > 1}
 					<button
 						class="icon-btn"
 						onclick={() => go(previous)}
@@ -179,8 +249,9 @@
 				alt="{store.camera(recording.camera)?.name ?? recording.camera}, {formatTime(
 					recording.start
 				)}"
-				class="aspect-video w-full bg-black object-contain"
+				class="aspect-video max-h-[65vh] w-full bg-black object-contain"
 			/>
+			<PictureTimeline camera={recording.camera} at={startOf(recording)} onseek={go} />
 		{:else}
 			<div class="relative aspect-video w-full bg-black">
 				<!-- svelte-ignore a11y_media_has_caption -->

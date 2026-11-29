@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Recordings: a picture opens with its camera's picture before and after it (the arrows, or
+  the ← and → keys), across gaps of days too, and its camera's timeline below it: drag or
+  scroll sideways to move in time, pick a scale, click (on a phone: drag along the track) to
+  show the picture nearest that moment. The API's `/recordings` takes `oldest=true` for the
+  oldest first.
+
 ## 0.11.0 — 2026-11-28
 
 - Docker: the image's health check asks the port in `NORN_PORT` (and the address in

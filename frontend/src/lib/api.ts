@@ -592,7 +592,7 @@ export function errorText(detail: unknown): string | undefined {
 const enc = encodeURIComponent;
 
 /** A query string of the parameters that are set. */
-function query(params: Record<string, string | number | undefined>): string {
+function query(params: Record<string, string | number | boolean | undefined>): string {
 	return new URLSearchParams(
 		Object.entries(params)
 			.filter(([, v]) => v !== undefined && v !== '')
@@ -680,6 +680,8 @@ export const api = {
 			trigger?: string;
 			/** Thin the pictures to about this many per camera. */
 			pictures?: number;
+			/** Oldest first: with `since` and `limit: 1`, the next one. */
+			oldest?: boolean;
 		} = {}
 	) =>
 		request<{ recordings: Recording[]; days: string[]; truncated: boolean }>(

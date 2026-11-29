@@ -150,6 +150,9 @@ def test_filters_and_thinning(library: Library) -> None:
         touch(library.root / "yard" / "2026-11-15" / f"10-{minute:02d}-00_interval.jpg", b"j")
     assert [r.trigger for r in library.list(trigger="clips")] == ["manual", "motion"]
     assert len(library.list(trigger="interval")) == 10
+    # The picture after one: oldest first from just after it.
+    after = library.list(kind="picture", since=datetime(2026, 11, 15, 10, 3, 1), limit=1, oldest=True)
+    assert [r.name for r in after] == ["10-04-00_interval.jpg"]
     thinned = library.list(pictures=3)
     assert sum(r.kind == "picture" for r in thinned) == 3
     assert sum(r.kind == "video" for r in thinned) == 3  # videos all stay
