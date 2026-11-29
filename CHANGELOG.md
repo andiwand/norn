@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 — 2026-11-29
 
 - Recordings: a picture opens with its camera's picture before and after it (the arrows, or
   the ← and → keys), across gaps of days too, and its camera's timeline below it: drag or
