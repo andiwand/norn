@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.1 — 2026-12-19
 
 - Recordings: clips that didn't play (0 bytes). When a camera's audio stopped while its video went
   on, FFmpeg couldn't make the MP4; Norn now makes it without the audio. A clip that can't be
