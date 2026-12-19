@@ -36,7 +36,7 @@ import os
 import shutil
 import signal
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -53,6 +53,7 @@ log = logging.getLogger("norn.recorder")
 
 FRAGMENTED = "movflags=+frag_keyframe+empty_moov+default_base_moof"
 PIECE_SECONDS = 2  # length of a buffer piece; FFmpeg cuts at the next keyframe after it
+STUCK_SECONDS = 60  # a buffer piece growing for longer than this will never be cut
 MAX_CLIP_SECONDS = 4 * 3600  # however often triggers extend a clip
 SEEN_KEPT = 300  # seconds of Norn's boxes kept for the time a clip includes from before its trigger
 
@@ -117,12 +118,39 @@ def clip_command(ffmpeg: str, source: str, path: Path, seconds: int, transcode: 
     ]  # fmt: skip
 
 
-def remux_command(ffmpeg: str, source: Path, path: Path) -> list[str]:
-    """MPEG-TS from the buffer into an MP4 that browsers play, without touching the video."""
+def remux_command(ffmpeg: str, source: Path, path: Path, audio: bool = True) -> list[str]:
+    """MPEG-TS from the buffer into an MP4 that browsers play, without touching the video. FFmpeg
+    reads on (up to the probe limits) until it knows every track: the audio may start late."""
     return [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "+genpts",
-        "-i", str(source), "-map", "0", "-c", "copy", "-movflags", "+faststart", "-y", str(path),
+        "-probesize", "200M", "-analyzeduration", "120M",
+        "-i", str(source), "-map", "0" if audio else "0:v", "-c", "copy",
+        "-movflags", "+faststart", "-y", str(path),
     ]  # fmt: skip
+
+
+def brief(text: str, most: int = 600) -> str:
+    """FFmpeg's errors for the log: the start (often the cause) and the end, if they are long."""
+    text = text.strip()
+    if len(text) <= most:
+        return text
+    return f"{text[: most // 2]} [...] {text[-most // 2 :]}"
+
+
+async def remux(ffmpeg: str, source: Path, path: Path, timeout: float) -> tuple[int, str]:
+    """Make the MP4 (see remux_command); without the audio if that fails: a camera's audio can
+    stop while its video goes on, and MP4 can't hold the empty track. No MP4 stays on failure."""
+    code, error = await run(remux_command(ffmpeg, source, path), timeout)
+    if code != 0:
+        first = error
+        code, error = await run(remux_command(ffmpeg, source, path, audio=False), timeout)
+        if code == 0:
+            log.warning("%s is saved without sound; with it, FFmpeg failed: %s", _id(path), brief(first))
+        else:
+            error = f"{brief(first, 250)}; without audio: {brief(error, 250)}"
+    if code != 0:
+        await asyncio.to_thread(path.unlink, missing_ok=True)
+    return code, error
 
 
 def thumbnail_command(ffmpeg: str, video: Path, path: Path, width: int | None = 640) -> list[str]:
@@ -197,6 +225,7 @@ class Piece:
     index: int
     path: Path
     end: float  # when FFmpeg last wrote it
+    size: int = 0
 
 
 class Buffer:
@@ -220,7 +249,8 @@ class Buffer:
         found = []
         for path in self.folder.glob("*.ts"):
             try:
-                found.append(Piece(int(path.stem), path, path.stat().st_mtime))
+                stat = path.stat()
+                found.append(Piece(int(path.stem), path, stat.st_mtime, stat.st_size))
             except (ValueError, FileNotFoundError):
                 continue
         return sorted(found, key=lambda p: p.index)
@@ -270,12 +300,15 @@ class Buffer:
                 settings.ffmpeg_bin, go2rtc.rtsp_url(self.camera), self.folder, start, self.transcode
             )
             process = None
+            watcher = None
             pruner = asyncio.create_task(self._prune_loop())
+            began = time.monotonic()
             try:
                 process = await asyncio.create_subprocess_exec(*cmd, stderr=asyncio.subprocess.PIPE)
                 self.running = True
+                watcher = asyncio.create_task(self._stop_when_stuck(process))
                 _, stderr = await process.communicate()
-                error = f"({process.returncode}) {stderr.decode(errors='replace').strip()[-300:]}"
+                error = f"({process.returncode}) {brief(stderr.decode(errors='replace'))}"
             except OSError as e:  # FFmpeg missing, too many open files, ...
                 error = f"can't start FFmpeg: {e}"
             except asyncio.CancelledError:
@@ -285,9 +318,39 @@ class Buffer:
             finally:
                 self.running = False
                 pruner.cancel()
-            log.warning("buffer of %s stopped %s; retrying in %.0fs", self.camera, error, delay)
+                if watcher:
+                    watcher.cancel()
+            if time.monotonic() - began >= 60:  # it worked: not one failure after another
+                delay = 2.0
+            log.warning(
+                "buffer of %s stopped %s; retrying in %.0fs. %s",
+                self.camera, error, delay, self.recorder.buffers_hold(),
+            )  # fmt: skip
             await asyncio.sleep(delay)
             delay = min(delay * 2, 60)
+
+    def stuck(self, newest: Piece | None, since: float) -> bool:
+        """Whether FFmpeg still writes to `newest`, its newest piece since `since`, for too long."""
+        now = time.time()
+        return newest is not None and now - since > STUCK_SECONDS and now - newest.end < 5
+
+    async def _stop_when_stuck(self, process: asyncio.subprocess.Process) -> None:
+        """When go2rtc reconnects to a camera, the timestamps can jump so that FFmpeg never cuts
+        again: one piece would grow until it fills the RAM, for all cameras. Stop FFmpeg then;
+        `_run` starts a new one."""
+        index, since = -1, time.time()
+        while process.returncode is None:
+            await asyncio.sleep(5)
+            newest = next(reversed(self.pieces()), None)
+            if newest and newest.index != index:
+                index, since = newest.index, time.time()
+            elif self.stuck(newest, since):
+                log.warning(
+                    "buffer of %s: no new piece for %d s; restarting. %s",
+                    self.camera, STUCK_SECONDS, self.recorder.buffers_hold(),
+                )  # fmt: skip
+                await interrupt(process)
+                return
 
     async def _prune_loop(self) -> None:
         while True:
@@ -585,7 +648,7 @@ class Recorder:
                 await interrupt(clip.process)
             raise
         except Exception as e:
-            log.exception("clip of %s failed", clip.camera)
+            log.exception("clip %s failed", _id(clip.path))
             meta["error"] = str(e)
         finally:
             await self._finish_clip(clip, meta, snapshot)
@@ -600,8 +663,8 @@ class Recorder:
     async def _check_video(self, clip: Clip, meta: dict[str, Any], ok: bool, error: str) -> None:
         """Note in the clip's details whether FFmpeg made its video, and how long it is."""
         if not ok or not clip.path.exists():
-            log.warning("clip of %s failed: %s", clip.camera, error)
-            meta["error"] = error[-500:] or "ffmpeg failed"
+            log.warning("clip %s failed: %s", _id(clip.path), brief(error))
+            meta["error"] = brief(error) or "ffmpeg failed"
         meta["duration"] = (
             await duration_of(self.settings.ffmpeg_bin, clip.path) if clip.path.exists() else None
         ) or round(time.time() - clip.start.timestamp(), 1)
@@ -622,7 +685,7 @@ class Recorder:
             try:
                 await self._collect(clip, buffer, joined, claim)
             except Exception as e:
-                log.exception("clip of %s: collecting the buffer failed", clip.camera)
+                log.exception("clip %s: collecting the buffer failed", _id(clip.path))
                 meta["error"] = str(e)
             finally:
                 buffer.claims.pop(claim, None)
@@ -633,7 +696,7 @@ class Recorder:
             else:
                 # Remuxing only copies, but a long clip on a slow disk takes a while.
                 timeout = max(120, size / 5_000_000)
-                code, error = await run(remux_command(self.settings.ffmpeg_bin, joined, clip.path), timeout)
+                code, error = await remux(self.settings.ffmpeg_bin, joined, clip.path, timeout)
                 await self._check_video(clip, meta, code == 0, error)
             joined.unlink(missing_ok=True)
         except asyncio.CancelledError:
@@ -646,7 +709,7 @@ class Recorder:
                 del self.clips[clip.camera]
             raise
         except Exception as e:
-            log.exception("clip of %s failed", clip.camera)
+            log.exception("clip %s failed", _id(clip.path))
             meta["error"] = str(e)
         await self._finish_clip(clip, meta, snapshot)
 
@@ -678,7 +741,7 @@ class Recorder:
                 try:
                     await asyncio.to_thread(_append, piece.path, joined)
                 except FileNotFoundError:
-                    log.warning("clip of %s: piece %d was gone", clip.camera, piece.index)
+                    log.warning("clip %s: piece %d was gone", _id(clip.path), piece.index)
                 taken = buffer.claims[claim] = piece.index
             if last is not None and (taken >= last or time.time() > deadline or not buffer.running):
                 return
@@ -761,6 +824,18 @@ class Recorder:
         if code != 0:
             log.info("no small copy of %s: %s", name, error)
 
+    def buffers_hold(self) -> str:
+        """What the buffer of each camera holds, for the log: one huge piece fills the RAM of all."""
+        held = []
+        for camera, buffer in self._buffers.items():
+            sizes = [p.size for p in buffer.pieces()]
+            held.append(
+                f"{camera} {sum(sizes) / 1e6:.1f} MB (largest piece {max(sizes, default=0) / 1e6:.1f})"
+            )
+        free = disk(self.settings.buffer_path)["free"]
+        left = f"; {free / 1e6:.0f} MB free" if free is not None else ""
+        return f"Buffers: {', '.join(held) or 'none'}{left}"
+
     def keyframe_piece(self, camera: str, stills: str = "auto") -> Piece | None:
         """The buffer piece whose first frame (a keyframe) is the camera's still, if the
         setting `stills` takes keyframes and the camera has a running buffer."""
@@ -838,7 +913,7 @@ class Recorder:
             try:
                 process = await asyncio.create_subprocess_exec(*cmd, stderr=asyncio.subprocess.PIPE)
                 _, stderr = await process.communicate()
-                error = f"({process.returncode}) {stderr.decode(errors='replace').strip()[-300:]}"
+                error = f"({process.returncode}) {brief(stderr.decode(errors='replace'))}"
             except OSError as e:  # FFmpeg missing, too many open files, ...
                 error = f"can't start FFmpeg: {e}"
             except asyncio.CancelledError:
@@ -893,7 +968,7 @@ class Recorder:
         # Clips whose pieces were joined but not yet made into an MP4.
         for joined in sorted(self.settings.temp_path.glob("*/*/*.ts")):
             mp4 = joined.with_suffix(".mp4")
-            code, error = await run(remux_command(self.settings.ffmpeg_bin, joined, mp4), 3600)
+            code, error = await remux(self.settings.ffmpeg_bin, joined, mp4, 3600)
             joined.unlink(missing_ok=True)
             if code == 0 and mp4.exists():
                 trigger = mp4.stem.partition("_")[2]
@@ -970,9 +1045,10 @@ class Recorder:
                 except Exception:
                     log.exception("deleting expired recordings failed")
                     deleted = []
-                for item in deleted:
-                    log.info("deleted expired recording %s", item)
                 if deleted:
+                    cameras = Counter(item.partition("/")[0] for item in deleted)
+                    counts = ", ".join(f"{camera}: {n}" for camera, n in sorted(cameras.items()))
+                    log.info("deleted %d expired recordings (%s)", len(deleted), counts)
                     self.bus.publish("recording.deleted", {"ids": deleted})
             if time.time() - last_evict >= 60:
                 last_evict = time.time()

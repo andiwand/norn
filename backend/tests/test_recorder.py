@@ -13,7 +13,7 @@ import pytest
 
 from norn.config import Config
 from norn.hub import Hub
-from norn.recorder import MAX_CLIP_SECONDS, Buffer, Clip, Recorder
+from norn.recorder import MAX_CLIP_SECONDS, STUCK_SECONDS, Buffer, Clip, Piece, Recorder, brief, remux
 from norn.settings import Settings
 
 
@@ -153,3 +153,50 @@ async def test_a_clip_keeps_norns_boxes(recorder: Recorder) -> None:
     seen = json.loads(video.with_suffix(".objects.json").read_text())
     assert [s["objects"] for s in seen] == [person, []]
     assert 6 <= seen[0]["at"] <= 8 and seen[0]["at"] <= seen[1]["at"]
+
+
+@pytest.mark.parametrize("video_works", [True, False])
+async def test_a_clip_whose_audio_stopped_is_made_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, video_works: bool
+) -> None:
+    """FFmpeg can't write an MP4 with an empty audio track, and leaves an empty file behind."""
+    path = tmp_path / "clip.mp4"
+    maps = []
+
+    async def ffmpeg(cmd: list[str], timeout: float = 0) -> tuple[int, str]:
+        maps.append(cmd[cmd.index("-map") + 1])
+        ok = video_works and maps[-1] == "0:v"
+        path.write_bytes(b"video" if ok else b"")
+        return (0, "") if ok else (234, "sample rate not set")
+
+    monkeypatch.setattr("norn.recorder.run", ffmpeg)
+    code, error = await remux("ffmpeg", tmp_path / "clip.ts", path, 10)
+    assert maps == ["0", "0:v"]
+    assert (code == 0) is video_works and path.exists() is video_works
+    assert video_works or error.count("sample rate not set") == 2  # why each attempt failed
+
+
+def test_a_piece_that_is_never_cut_is_stuck() -> None:
+    buffer = Buffer.__new__(Buffer)
+    now = time.time()
+    growing = Piece(7, Path("7.ts"), now)
+    assert buffer.stuck(growing, now - STUCK_SECONDS - 1)
+    assert not buffer.stuck(growing, now - 10)  # a long keyframe interval
+    assert not buffer.stuck(Piece(7, Path("7.ts"), now - 30), now - STUCK_SECONDS - 1)  # no video arrives
+    assert not buffer.stuck(None, now - STUCK_SECONDS - 1)
+
+
+def test_long_errors_keep_their_start_and_end() -> None:
+    assert brief(" short\n") == "short"
+    text = brief("cause " + "x" * 5000 + " end", 100)
+    assert text.startswith("cause") and text.endswith(" end") and len(text) < 120
+
+
+async def test_the_log_says_what_the_buffers_hold(recorder: Recorder, settings: Settings) -> None:
+    buffer = Buffer.__new__(Buffer)
+    buffer.folder = settings.buffer_path / "c"
+    for index, size in enumerate((1_000_000, 3_000_000)):
+        touch(buffer.folder / f"{index:010d}.ts").write_bytes(bytes(size))
+    recorder._buffers["c"] = buffer
+    assert "c 4.0 MB (largest piece 3.0)" in recorder.buffers_hold()
+    recorder._buffers.clear()

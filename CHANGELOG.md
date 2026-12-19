@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Recordings: clips that didn't play (0 bytes). When a camera's audio stopped while its video went
+  on, FFmpeg couldn't make the MP4; Norn now makes it without the audio. A clip that can't be
+  made at all no longer shows as an empty video.
+- Recordings: after a camera's stream reconnected, its pre-recording buffer could grow until it
+  filled the RAM set aside for all cameras, and their buffers stopped for a minute. Norn now
+  restarts such a buffer, and waits 2 seconds, not 60, after one that had been running.
+- Logs: expired recordings are one line per cleanup, not one each; FFmpeg's errors keep their start;
+  a buffer that stops or gets stuck says what each camera's buffer holds; messages about a clip
+  name its file, and a clip saved without sound is a warning.
+
 ## 0.12.0 — 2026-11-29
 
 - Recordings: a picture opens with its camera's picture before and after it (the arrows, or
