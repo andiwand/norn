@@ -4,11 +4,12 @@
 	import { tick } from 'svelte';
 	import { api, urls, type Recording } from '../api';
 	import { store } from '../state.svelte';
-	import { formatTime, triggerLabel, unconfirmed } from '../format';
+	import { formatTime, noVideo, triggerLabel, unconfirmed } from '../format';
 	import { videoLength, type ClipEvent } from '../events';
 	import TriggerIcon from './TriggerIcon.svelte';
 	import Film from '@lucide/svelte/icons/film';
 	import Play from '@lucide/svelte/icons/play';
+	import VideoOff from '@lucide/svelte/icons/video-off';
 	import Pin from '@lucide/svelte/icons/pin';
 	import PinOff from '@lucide/svelte/icons/pin-off';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
@@ -46,6 +47,9 @@
 	const main = $derived(event.triggers[0][0]);
 	// The camera's alarms in it that Norn's AI looked at and didn't see.
 	const doubtful = $derived(event.clips.filter(unconfirmed).length);
+	// Clips whose video couldn't be saved; Play all starts at the first that has one.
+	const lost = $derived(event.clips.filter(noVideo).length);
+	const playable = $derived(event.clips.find((c) => !noVideo(c)));
 	const title = $derived(event.triggers.map(([t]) => triggerLabel(t)).join(', '));
 	const range = $derived(
 		single
@@ -149,7 +153,7 @@
 			<button
 				class="group relative aspect-video w-28 shrink-0 overflow-hidden rounded-lg bg-surface-2 sm:w-40"
 				onclick={() => onplay(first, event.clips)}
-				aria-label="Play the clip"
+				aria-label={lost ? 'Open the clip (no video)' : 'Play the clip'}
 			>
 				{#if first.thumbnail}
 					<img src={urls.small(first)} alt="" loading="lazy" class="size-full object-cover" />
@@ -158,7 +162,10 @@
 				{/if}
 				<span
 					class="absolute inset-0 grid place-items-center bg-black/25 opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-visible:opacity-100"
-					><span class="glass-btn size-9"><Play class="size-4 translate-x-px fill-current" /></span
+					><span class="glass-btn size-9"
+						>{#if lost}<VideoOff class="size-4" />{:else}<Play
+								class="size-4 translate-x-px fill-current"
+							/>{/if}</span
 					></span
 				>
 			</button>
@@ -175,10 +182,19 @@
 				<span class="truncate">{title} · {cameraName}</span>
 			</h3>
 			<p class="mt-0.5 text-xs text-muted tabular-nums">
-				{range} · {single
-					? videoLength(event.seconds)
-					: `${count} clips · ${videoLength(event.seconds)}`}
+				{range}{single ? '' : ` · ${count} clips`}{playable
+					? ` · ${videoLength(event.seconds)}`
+					: ''}
 			</p>
+			{#if lost}
+				<p class="mt-0.5 text-xs font-medium text-warning">
+					{single
+						? "No video: Norn couldn't save it"
+						: lost === count
+							? "No video: Norn couldn't save them"
+							: `${lost} of ${count} without video: Norn couldn't save ${lost === 1 ? 'it' : 'them'}`}
+				</p>
+			{/if}
 			{#if doubtful}
 				<p
 					class="mt-0.5 text-xs font-medium text-warning"
@@ -196,10 +212,10 @@
 					· {event.pinned} pinned{/if}
 			</p>
 		</div>
-		{#if !single}
+		{#if !single && playable}
 			<button
 				class="btn-primary hidden h-9 sm:inline-flex"
-				onclick={() => onplay(first, event.clips)}
+				onclick={() => onplay(playable, event.clips)}
 				><Play class="size-4 fill-current" />Play all</button
 			>
 		{/if}
@@ -213,7 +229,9 @@
 					<button
 						class="group relative block aspect-video w-32 overflow-hidden rounded-lg bg-surface-2 sm:w-40"
 						onclick={() => onplay(clip, event.clips)}
-						aria-label="Play clip {i + 1} of {count}, {formatTime(clip.start)}"
+						aria-label="{noVideo(clip) ? 'Open' : 'Play'} clip {i + 1} of {count}, {formatTime(
+							clip.start
+						)}{noVideo(clip) ? ' (no video)' : ''}"
 					>
 						{#if clip.thumbnail}
 							<img src={urls.small(clip)} alt="" loading="lazy" class="size-full object-cover" />
@@ -230,9 +248,15 @@
 							>
 						{/if}
 						<span
-							class="absolute inset-0 grid place-items-center opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100"
+							class="absolute inset-0 grid place-items-center transition group-hover:opacity-100 group-focus-visible:opacity-100 {noVideo(
+								clip
+							)
+								? ''
+								: 'opacity-0'}"
 							><span class="glass-btn size-9"
-								><Play class="size-4 translate-x-px fill-current" /></span
+								>{#if noVideo(clip)}<VideoOff class="size-4" />{:else}<Play
+										class="size-4 translate-x-px fill-current"
+									/>{/if}</span
 							></span
 						>
 					</button>
@@ -272,8 +296,8 @@
 				><Trash2 class="size-4" />Delete {deletable.length === 1 ? '' : deletable.length}</button
 			>
 		{:else}
-			{#if !single}
-				<button class="btn-primary h-9 sm:hidden" onclick={() => onplay(first, event.clips)}
+			{#if !single && playable}
+				<button class="btn-primary h-9 sm:hidden" onclick={() => onplay(playable, event.clips)}
 					><Play class="size-4 fill-current" />Play all</button
 				>
 			{/if}

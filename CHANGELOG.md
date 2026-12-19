@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Recordings: a clip whose video couldn't be saved says so, with its thumbnail, instead of a player
+  that never starts; playing an event's clips skips it.
+
 ## 0.12.1 — 2026-12-19
 
 - Recordings: clips that didn't play (0 bytes). When a camera's audio stopped while its video went

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatDay, formatDuration, serverTime, slugify } from './format';
+import { formatBytes, formatDay, formatDuration, noVideo, serverTime, slugify } from './format';
 import { errorText } from './api';
 
 describe('format', () => {
@@ -7,6 +7,13 @@ describe('format', () => {
 		expect(formatBytes(512)).toBe('512 B');
 		expect(formatBytes(1_500_000)).toBe('1.5 MB');
 		expect(formatBytes(42_000_000_000)).toBe('42 GB');
+	});
+
+	it('knows a clip without its video', () => {
+		expect(noVideo({ kind: 'video', size: 0 })).toBe(true);
+		expect(noVideo({ kind: 'video', size: 0, live: true })).toBe(false); // it just began
+		expect(noVideo({ kind: 'video', size: 5000 })).toBe(false);
+		expect(noVideo({ kind: 'picture', size: 0 })).toBe(false);
 	});
 
 	it('reads times on the server clock', () => {

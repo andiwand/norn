@@ -11,6 +11,7 @@
 		formatDay,
 		formatDuration,
 		formatTime,
+		noVideo,
 		triggerLabel,
 		unconfirmed,
 		aKind
@@ -20,6 +21,7 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Pin from '@lucide/svelte/icons/pin';
 	import PinOff from '@lucide/svelte/icons/pin-off';
+	import VideoOff from '@lucide/svelte/icons/video-off';
 	import X from '@lucide/svelte/icons/x';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -75,6 +77,10 @@
 	const index = $derived(recording && list ? list.findIndex((r) => r.id === recording?.id) : -1);
 	const previous = $derived(index > 0 ? list?.[index - 1] : undefined);
 	const next = $derived(index >= 0 ? list?.[index + 1] : undefined);
+	const lost = $derived(!!recording && noVideo(recording));
+	function playOn() {
+		go(list?.slice(index + 1).find((r) => !noVideo(r)));
+	}
 	function go(r: Recording | undefined) {
 		if (r) recording = r;
 	}
@@ -139,7 +145,7 @@
 		const r = recording;
 		seen = [];
 		time = 0;
-		if (!r || r.kind !== 'video' || r.live) return;
+		if (!r || r.kind !== 'video' || r.live || noVideo(r)) return;
 		let gone = false;
 		fetch(urls.objects(r))
 			.then((response) => (response.ok ? response.json() : []))
@@ -192,9 +198,9 @@
 					{formatDay(recording.day)} · {formatTime(recording.start)} · {triggerLabel(
 						recording.trigger
 					)}{#if clipSources(recording)}{` (${clipSources(recording)})`}{/if}
-					{#if recording.duration}· {formatDuration(recording.duration)}{/if} · {formatBytes(
-						recording.size
-					)}
+					{#if lost}· No video{:else}{#if recording.duration}· {formatDuration(
+								recording.duration
+							)}{/if} · {formatBytes(recording.size)}{/if}
 				</div>
 				{#if unconfirmed(recording)}
 					<div class="mt-0.5 text-xs font-medium text-warning">
@@ -252,6 +258,26 @@
 				class="aspect-video max-h-[65vh] w-full bg-black object-contain"
 			/>
 			<PictureTimeline camera={recording.camera} at={startOf(recording)} onseek={go} />
+		{:else if lost}
+			<!-- Its video couldn't be saved: the thumbnail, if there is one, and why nothing plays. -->
+			{#if recording.thumbnail}
+				<img
+					src={urls.small(recording)}
+					alt="{store.camera(recording.camera)?.name ?? recording.camera}, {formatTime(
+						recording.start
+					)}"
+					class="aspect-video max-h-[65vh] w-full bg-black object-contain"
+				/>
+			{/if}
+			<div class="flex items-center gap-3 border-b border-line bg-surface-2 px-5 py-3">
+				<VideoOff class="size-5 shrink-0 text-warning" />
+				<p class="text-sm">
+					<span class="font-semibold">This clip has no video.</span>
+					{recording.thumbnail
+						? "Norn couldn't save it, and it can't be recovered. Only this picture is left."
+						: "Norn couldn't save it, and it can't be recovered."}
+				</p>
+			</div>
 		{:else}
 			<div class="relative aspect-video w-full bg-black">
 				<!-- svelte-ignore a11y_media_has_caption -->
@@ -267,7 +293,7 @@
 					}}
 					ontimeupdate={(e) => (time = e.currentTarget.currentTime)}
 					onseeked={(e) => (time = e.currentTarget.currentTime)}
-					onended={() => go(next)}
+					onended={playOn}
 					class="absolute inset-0 h-full w-full"
 				></video>
 				{#if showBoxes && boxes.length}
@@ -317,9 +343,11 @@
 						>
 					{/if}
 				{/if}
-				<a class="btn-ghost" href={urls.recording(recording)} download
-					><Download class="size-4" />Download</a
-				>
+				{#if !lost}
+					<a class="btn-ghost" href={urls.recording(recording)} download
+						><Download class="size-4" />Download</a
+					>
+				{/if}
 			{/if}
 		</div>
 	{/if}

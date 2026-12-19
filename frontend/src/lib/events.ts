@@ -1,7 +1,7 @@
 // Clips grouped into events: what happened, rather than file after file. Clips of one camera
 // close together (a burst at night) are one event; the heat map counts clips per camera and hour.
 import type { Recording } from './api';
-import { localDay } from './format';
+import { localDay, noVideo } from './format';
 
 /** Clips of one camera this close together (end to start) belong to one event: a camera that
  * keeps triggering every few minutes at night is one burst, not dozens of events. */
@@ -62,7 +62,7 @@ function toEvent(clips: Recording[]): ClipEvent {
 		start: startOf(clips[0]),
 		end: Math.max(...clips.map(endOf)),
 		triggers: [...counts].sort((a, b) => b[1] - a[1]),
-		seconds: clips.reduce((sum, c) => sum + (c.duration ?? 0), 0),
+		seconds: clips.reduce((sum, c) => sum + (noVideo(c) ? 0 : (c.duration ?? 0)), 0),
 		pinned: clips.filter((c) => c.pinned).length
 	};
 }

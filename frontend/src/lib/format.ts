@@ -178,6 +178,11 @@ export function unconfirmed(r: { trigger: string; meta?: Record<string, unknown>
 	return by.includes('camera') && !by.includes('norn') && !saw.includes(r.trigger);
 }
 
+/** A clip whose video couldn't be saved (an empty file): only its thumbnail and details are left. */
+export function noVideo(r: { kind: string; size: number; live?: boolean }): boolean {
+	return r.kind === 'video' && r.size === 0 && !r.live;
+}
+
 /** "a person", "an animal": a detection's name in a sentence. */
 export function aKind(kind: string): string {
 	const name = triggerLabel(kind).toLowerCase();

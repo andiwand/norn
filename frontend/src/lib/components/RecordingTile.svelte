@@ -5,12 +5,14 @@
 		clipSources,
 		formatDuration,
 		formatTime,
+		noVideo,
 		triggerLabel,
 		unconfirmed
 	} from '../format';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import Film from '@lucide/svelte/icons/film';
 	import Play from '@lucide/svelte/icons/play';
+	import VideoOff from '@lucide/svelte/icons/video-off';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Pin from '@lucide/svelte/icons/pin';
 	import PinOff from '@lucide/svelte/icons/pin-off';
@@ -34,6 +36,7 @@
 	} = $props();
 
 	const doubtful = $derived(unconfirmed(recording));
+	const lost = $derived(noVideo(recording));
 
 	// Deleting takes two clicks: the first arms the button, the second deletes.
 	let armed = $state(false);
@@ -62,18 +65,20 @@
 			{:else}
 				<div class="grid h-full place-items-center text-muted/60"><Film class="size-7" /></div>
 			{/if}
-			{#if recording.kind === 'video'}
+			{#if recording.kind === 'video' && !lost}
 				<div
 					class="absolute inset-0 grid place-items-center opacity-0 transition group-hover:opacity-100"
 				>
 					<span class="glass-btn size-12"><Play class="size-5 translate-x-px fill-current" /></span>
 				</div>
 			{/if}
-			{#if recording.duration}
+			{#if lost || recording.duration}
 				<span
-					class="absolute right-2 bottom-2 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-medium text-white tabular-nums"
+					class="absolute right-2 bottom-2 flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-medium text-white tabular-nums"
 				>
-					{formatDuration(recording.duration)}
+					{#if lost}<VideoOff class="size-3" />No video{:else}{formatDuration(
+							recording.duration
+						)}{/if}
 				</span>
 			{/if}
 		</div>
@@ -134,7 +139,7 @@
 					{#if recording.pinned}<PinOff class="size-4" />{:else}<Pin class="size-4" />{/if}
 				</button>
 			{/if}
-			{#if !armed}
+			{#if !armed && !lost}
 				<a
 					class="tile-action"
 					href={urls.recording(recording)}
