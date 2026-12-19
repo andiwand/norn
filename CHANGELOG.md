@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.2 — 2026-12-19
 
 - Recordings: a clip whose video couldn't be saved says so, with its thumbnail, instead of a player
   that never starts; playing an event's clips skips it.
