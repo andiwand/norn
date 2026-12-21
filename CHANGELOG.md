@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Recordings: clips that lasted 0.1 seconds. When a camera's timestamps went wrong (seen on a
+  Reolink while its audio broke too), FFmpeg put a minute of frames into a tenth of a second. Norn
+  now notices a clip far shorter than the time it covers, while holding far too many frames per
+  second for it, and spreads its frames over that time; the log says so, and the clip's details
+  note `retimed`. Such clips saved before are repaired once on the next start.
+
 ## 0.12.2 — 2026-12-19
 
 - Recordings: a clip whose video couldn't be saved says so, with its thumbnail, instead of a player

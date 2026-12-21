@@ -153,6 +153,62 @@ async def remux(ffmpeg: str, source: Path, path: Path, timeout: float) -> tuple[
     return code, error
 
 
+def retime_command(ffmpeg: str, source: Path, path: Path, step: float) -> list[str]:
+    """The MP4 `source` again, each video frame `step` seconds after the one before (the audio
+    as it is). Stream copy; `path` is written as MP4 whatever its name."""
+    ticks = f"{step:.6f}/TB"
+    return [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(source),
+        "-map", "0:v", "-map", "0:a?", "-c", "copy", "-bsf:v", f"setts=ts=N*{ticks}:duration={ticks}",
+        "-movflags", "+faststart", "-f", "mp4", "-y", str(path),
+    ]  # fmt: skip
+
+
+async def frames_of(ffmpeg: str, video: Path) -> int | None:
+    """How many video frames the file holds (counted without decoding)."""
+    cmd = [
+        ffprobe_of(ffmpeg), "-v", "error", "-select_streams", "v:0", "-count_packets",
+        "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(video),
+    ]  # fmt: skip
+    code, out = await run(cmd, timeout=60, stdout=True)
+    try:
+        return int(out) if code == 0 else None
+    except ValueError:
+        return None
+
+
+async def retime(ffmpeg: str, path: Path, seconds: float) -> bool:
+    """Fix an MP4 that lasts far shorter than the `seconds` it covers: the camera's timestamps
+    went wrong (seen with a Reolink whose audio broke at the same time), and FFmpeg put each frame
+    one tick after the one before, so a minute of video played in a tenth of a second. The frames
+    are all there; spread evenly over `seconds`, they play at about the right speed."""
+    duration = await duration_of(ffmpeg, path)
+    if duration is None or seconds < 5 or duration >= seconds / 4:
+        return False
+    frames = await frames_of(ffmpeg, path)
+    if not frames or frames < max(duration, 0.01) * 300:  # a gap in the video (camera offline), not this
+        return False
+    fixed = path.with_suffix(".retime")  # no recording's suffix: never listed, nor moved
+    timeout = max(120, (await asyncio.to_thread(path.stat)).st_size / 5_000_000)  # copies, like remux
+    try:
+        code, error = await run(retime_command(ffmpeg, path, fixed, seconds / frames), timeout)
+    except asyncio.CancelledError:
+        fixed.unlink(missing_ok=True)  # Norn stops; the clip stays as it was
+        raise
+    if code != 0 or not fixed.exists():
+        await asyncio.to_thread(fixed.unlink, missing_ok=True)
+        log.warning(
+            "%s lasts %.1f s of %.0f s; retiming failed: %s", _id(path), duration, seconds, brief(error)
+        )
+        return False
+    await asyncio.to_thread(os.replace, fixed, path)
+    log.warning(
+        "%s: its %d frames lasted %.1f s instead of about %.0f s (wrong timestamps); spread over %.0f s",
+        _id(path), frames, duration, seconds, seconds,
+    )  # fmt: skip
+    return True
+
+
 def thumbnail_command(ffmpeg: str, video: Path, path: Path, width: int | None = 640) -> list[str]:
     """The first frame of a video as a JPEG (small by default): one frame decoded, nearly free."""
     scale = ["-vf", f"scale={width}:-2"] if width else []
@@ -641,7 +697,8 @@ class Recorder:
                 watcher.cancel()
                 clip.closing = True
             ok = clip.process.returncode in (0, 255)
-            await self._check_video(clip, meta, ok, stderr.decode(errors="replace").strip())
+            covered = time.time() - clip.start.timestamp()
+            await self._check_video(clip, meta, ok, stderr.decode(errors="replace").strip(), covered)
         except asyncio.CancelledError:
             snapshot.cancel()  # Norn stops: no waiting for a thumbnail
             if clip.process:
@@ -660,11 +717,16 @@ class Recorder:
                 return
             await asyncio.sleep(0.5)
 
-    async def _check_video(self, clip: Clip, meta: dict[str, Any], ok: bool, error: str) -> None:
-        """Note in the clip's details whether FFmpeg made its video, and how long it is."""
+    async def _check_video(
+        self, clip: Clip, meta: dict[str, Any], ok: bool, error: str, covered: float
+    ) -> None:
+        """Note in the clip's details whether FFmpeg made its video, and how long it is; fix its
+        timing if it is far shorter than the `covered` seconds (see `retime`)."""
         if not ok or not clip.path.exists():
             log.warning("clip %s failed: %s", _id(clip.path), brief(error))
             meta["error"] = brief(error) or "ffmpeg failed"
+        elif await retime(self.settings.ffmpeg_bin, clip.path, covered):
+            meta["retimed"] = True
         meta["duration"] = (
             await duration_of(self.settings.ffmpeg_bin, clip.path) if clip.path.exists() else None
         ) or round(time.time() - clip.start.timestamp(), 1)
@@ -690,6 +752,7 @@ class Recorder:
             finally:
                 buffer.claims.pop(claim, None)
                 clip.closing = True
+            covered = time.time() - (clip.began or clip.start.timestamp())  # what the pieces hold
             size = joined.stat().st_size if joined.exists() else 0
             if size == 0:
                 meta.setdefault("error", "the buffer had no video")
@@ -697,7 +760,7 @@ class Recorder:
                 # Remuxing only copies, but a long clip on a slow disk takes a while.
                 timeout = max(120, size / 5_000_000)
                 code, error = await remux(self.settings.ffmpeg_bin, joined, clip.path, timeout)
-                await self._check_video(clip, meta, code == 0, error)
+                await self._check_video(clip, meta, code == 0, error, covered)
             joined.unlink(missing_ok=True)
         except asyncio.CancelledError:
             # Norn stops: the joined pieces stay for _recover, with the thumbnail if there are any.
@@ -987,6 +1050,36 @@ class Recorder:
                 path.unlink(missing_ok=True)  # the thumbnail of a clip that never got a video
         await self._move_finished(everything=True)
 
+    async def _repair_timing(self) -> None:
+        """Clips saved before `retime` existed whose video lasts under a second: fix them, spread
+        over the time from their start to when their details were written (after the video)."""
+
+        def candidates() -> list[tuple[Path, dict[str, Any], float]]:
+            found = []
+            for details in self.library.root.glob("*/*/*.json"):
+                if details.name.endswith(OBJECTS):
+                    continue
+                try:
+                    meta = json.loads(details.read_text())
+                    duration = meta.get("duration")
+                    if not isinstance(duration, int | float) or duration >= 1 or "error" in meta:
+                        continue
+                    video = details.with_suffix(".mp4")
+                    if video.stat().st_size < 1_000_000:
+                        continue
+                    covered = details.stat().st_mtime - datetime.fromisoformat(meta["start"]).timestamp()
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                found.append((video, meta, covered))
+            return found
+
+        for video, meta, covered in await asyncio.to_thread(candidates):
+            if await retime(self.settings.ffmpeg_bin, video, covered):
+                meta["duration"] = await duration_of(self.settings.ffmpeg_bin, video)
+                meta["retimed"] = True
+                text = json.dumps(meta, indent=2) + "\n"
+                await asyncio.to_thread(video.with_suffix(".json").write_text, text)
+
     def _ensure_days(self, camera: str) -> None:
         # The segment muxer can't make folders, so today's and tomorrow's must exist in advance.
         today = date.today()
@@ -1025,6 +1118,11 @@ class Recorder:
     async def _housekeep(self) -> None:
         last_evict = 0.0
         last_prune = 0.0
+        if self.available:
+            try:
+                await self._repair_timing()
+            except Exception:
+                log.exception("repairing clips with wrong timestamps failed")
         while True:
             # Each step on its own: one failing must not stop the others, nor the loop.
             try:

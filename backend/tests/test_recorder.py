@@ -13,7 +13,17 @@ import pytest
 
 from norn.config import Config
 from norn.hub import Hub
-from norn.recorder import MAX_CLIP_SECONDS, STUCK_SECONDS, Buffer, Clip, Piece, Recorder, brief, remux
+from norn.recorder import (
+    MAX_CLIP_SECONDS,
+    STUCK_SECONDS,
+    Buffer,
+    Clip,
+    Piece,
+    Recorder,
+    brief,
+    remux,
+    retime,
+)
 from norn.settings import Settings
 
 
@@ -174,6 +184,79 @@ async def test_a_clip_whose_audio_stopped_is_made_without_it(
     assert maps == ["0", "0:v"]
     assert (code == 0) is video_works and path.exists() is video_works
     assert video_works or error.count("sample rate not set") == 2  # why each attempt failed
+
+
+@pytest.mark.parametrize(
+    ("duration", "frames", "fixed"),
+    [
+        (0.1, 671, True),  # a minute of frames, one tick apart
+        (51.9, 671, False),  # fine
+        (8.0, 100, False),  # short because the camera was offline: not stretched
+    ],
+)
+async def test_a_clip_with_wrong_timestamps_is_retimed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, duration: float, frames: int, fixed: bool
+) -> None:
+    path = tmp_path / "c" / "2026-12-20" / "17-57-31_person.mp4"
+    touch(path)
+    written = path.with_suffix(".retime")
+    commands = []
+
+    async def duration_of(ffmpeg: str, video: Path) -> float:
+        return duration
+
+    async def frames_of(ffmpeg: str, video: Path) -> int:
+        return frames
+
+    async def ffmpeg(cmd: list[str], timeout: float = 0) -> tuple[int, str]:
+        commands.append(cmd)
+        written.write_bytes(b"retimed")
+        return 0, ""
+
+    monkeypatch.setattr("norn.recorder.duration_of", duration_of)
+    monkeypatch.setattr("norn.recorder.frames_of", frames_of)
+    monkeypatch.setattr("norn.recorder.run", ffmpeg)
+    assert await retime("ffmpeg", path, 52.0) is fixed
+    assert (path.read_bytes() == b"retimed") is fixed
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name]  # no temporary file stays
+    if fixed:
+        bsf = commands[0][commands[0].index("-bsf:v") + 1]
+        assert bsf.startswith(f"setts=ts=N*{52 / 671:.6f}/TB")
+
+
+async def test_clips_saved_with_wrong_timestamps_are_repaired(
+    recorder: Recorder, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = datetime(2026, 12, 20, 17, 57, 31).astimezone()
+    folder = settings.recordings_path / "c" / "2026-12-20"
+    folder.mkdir(parents=True)
+    clips = {"broken": 0.1, "fine": 50.2, "failed": 0.1, "small": 0.1}
+    for name, duration in clips.items():
+        meta: dict[str, Any] = {"start": start.isoformat(), "duration": duration}
+        if name == "failed":
+            meta["error"] = "ffmpeg failed"
+        (folder / f"{name}.mp4").write_bytes(bytes(10 if name == "small" else 2_000_000))
+        details = folder / f"{name}.json"
+        details.write_text(json.dumps(meta))
+        os.utime(details, (start.timestamp() + 52, start.timestamp() + 52))
+    (folder / "broken.objects.json").write_text("[]")
+    asked = []
+
+    async def retime(ffmpeg: str, path: Path, seconds: float) -> bool:
+        asked.append((path.stem, round(seconds)))
+        return True
+
+    async def duration_of(ffmpeg: str, video: Path) -> float:
+        return 52.0
+
+    monkeypatch.setattr("norn.recorder.retime", retime)
+    monkeypatch.setattr("norn.recorder.duration_of", duration_of)
+    await recorder._repair_timing()
+    assert asked == [("broken", 52)]
+    meta = json.loads((folder / "broken.json").read_text())
+    assert meta["duration"] == 52.0 and meta["retimed"] is True
+    await recorder._repair_timing()
+    assert len(asked) == 1  # once
 
 
 def test_a_piece_that_is_never_cut_is_stuck() -> None:
