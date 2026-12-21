@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.3 — 2026-12-21
 
 - Recordings: clips that lasted 0.1 seconds. When a camera's timestamps went wrong (seen on a
   Reolink while its audio broke too), FFmpeg put a minute of frames into a tenth of a second. Norn
