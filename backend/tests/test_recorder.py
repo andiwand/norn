@@ -304,3 +304,47 @@ async def test_ffmpegs_errors_are_kept_in_part() -> None:
     text = await _errors(process)
     assert process.returncode == 0 and len(text) == 40_000
     assert text.startswith(b"first ") and text.endswith(b" last")
+
+
+async def test_a_continuous_recording_takes_the_chosen_stream(
+    recorder: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs: list[tuple[str, str, int, bool]] = []
+
+    async def run(*args: Any) -> None:
+        runs.append(args)  # type: ignore[arg-type]
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(recorder, "_run_continuous", run)
+    camera = {"name": "C", "driver": "demo", "record": "continuous", "prebuffer_seconds": 0}
+    config = Config.model_validate({"cameras": {"c": camera}})
+    streams = {"c": "rtsp://x/1", "c_sub": "rtsp://x/2"}
+    try:
+        await recorder.apply(config, streams, continuous={"c": ("c_sub", False)})
+        await asyncio.sleep(0)
+        await recorder.apply(config, streams, continuous={"c": ("c_sub", False)})  # no change: it runs on
+        await asyncio.sleep(0)
+        assert runs == [("c", "c_sub", 600, False)]
+        await recorder.apply(config, streams, continuous={"c": ("c", False)})  # another stream: a new one
+        await asyncio.sleep(0)
+        assert runs[1:] == [("c", "c", 600, False)]
+    finally:
+        await recorder.stop()
+
+
+async def test_the_continuous_recording_reads_that_stream_into_the_cameras_folder(
+    recorder: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[tuple[str, ...]] = []
+
+    async def start(*cmd: str, **kwargs: Any) -> Any:
+        commands.append(cmd)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("norn.recorder.asyncio.create_subprocess_exec", start)
+    recorder.go2rtc.ready.set()
+    with pytest.raises(asyncio.CancelledError):
+        await recorder._run_continuous("c", "c_sub", 600, False)
+    (cmd,) = commands
+    assert cmd[cmd.index("-i") + 1].endswith("/c_sub")
+    assert Path(cmd[-1]).parent.parent == recorder.temp.path("c")

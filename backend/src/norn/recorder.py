@@ -456,7 +456,7 @@ class Recorder:
         self.bus = bus
         self.available = settings.go2rtc_mode != "off" and shutil.which(settings.ffmpeg_bin) is not None
         self._continuous: dict[str, asyncio.Task[None]] = {}
-        self._continuous_args: dict[str, tuple[str, int, bool]] = {}
+        self._continuous_args: dict[str, tuple[str, str, int, bool]] = {}
         # Continuous recordings that were stopped and whose FFmpeg may still finish its file.
         self._stopping: dict[str, asyncio.Task[None]] = {}
         self._buffers: dict[str, Buffer] = {}
@@ -472,14 +472,19 @@ class Recorder:
         self.preset_of: Callable[[str], str | None] = lambda camera: None  # its Norn preset now
 
     async def start(
-        self, config: Config, streams: dict[str, str], transcode: set[str] | None = None, away: bool = False
+        self,
+        config: Config,
+        streams: dict[str, str],
+        transcode: set[str] | None = None,
+        away: bool = False,
+        continuous: dict[str, tuple[str, bool]] | None = None,
     ) -> None:
         if not self.available and self.settings.go2rtc_mode != "off":
             log.error("ffmpeg not found (%s); recording is off", self.settings.ffmpeg_bin)
         if self.available:
             await self._recover()
         self._housekeeping = asyncio.create_task(self._housekeep(), name="recorder-housekeeping")
-        await self.apply(config, streams, transcode, away)
+        await self.apply(config, streams, transcode, away, continuous)
 
     async def stop(self) -> None:
         tasks = [
@@ -503,18 +508,26 @@ class Recorder:
             await self._move_finished(everything=True)
 
     async def apply(
-        self, config: Config, streams: dict[str, str], transcode: set[str] | None = None, away: bool = False
+        self,
+        config: Config,
+        streams: dict[str, str],
+        transcode: set[str] | None = None,
+        away: bool = False,
+        continuous: dict[str, tuple[str, bool]] | None = None,
     ) -> None:
-        """Start and stop continuous recordings, buffers and pictures to match the config."""
+        """Start and stop continuous recordings, buffers and pictures to match the config.
+        `continuous`: the stream a camera's continuous recording takes and whether to encode it;
+        without an entry, the main one."""
         self._config = config
         self.transcode = transcode or set()
         seconds = config.recording.segment_minutes * 60
         live = {cid: cam for cid, cam in config.cameras.items() if cam.enabled and cid in streams}
 
         wanted = {
-            cid: (cid, seconds, cid in self.transcode)
+            cid: (cid, stream, seconds, encode)
             for cid, cam in live.items()
             if cam.record == "continuous"
+            for stream, encode in [(continuous or {}).get(cid, (cid, cid in self.transcode))]
         }
         for cid in list(self._continuous):
             if self._continuous_args.get(cid) != wanted.get(cid):
@@ -967,15 +980,15 @@ class Recorder:
             log.error("can't move %s into the recordings: %s", path, e)
             return None
 
-    async def _run_continuous(self, camera: str, seconds: int, transcode: bool) -> None:
+    async def _run_continuous(self, camera: str, stream: str, seconds: int, transcode: bool) -> None:
         delay = 2.0
         folder = self.temp.path(camera)
         while True:
             await self.go2rtc.ready.wait()
             cmd = segment_command(
-                self.settings.ffmpeg_bin, self.go2rtc.rtsp_url(camera), folder, seconds, transcode
+                self.settings.ffmpeg_bin, self.go2rtc.rtsp_url(stream), folder, seconds, transcode
             )
-            log.info("recording %s continuously", camera)
+            log.info("recording %s continuously", stream)
             self.bus.publish("recording.continuous", {"camera": camera, "active": True})
             process = None
             began = time.monotonic()

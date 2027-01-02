@@ -115,6 +115,8 @@ export interface Camera {
 	driver: string;
 	enabled: boolean;
 	record: 'off' | 'continuous';
+	/** The stream a continuous recording takes, by id (clips: always the best one). */
+	record_stream: string;
 	/** The driver options, without passwords (addresses show them as •••). */
 	options: Record<string, unknown>;
 	/** Which secret options are set (their values never leave the server). */
@@ -746,6 +748,7 @@ export function cameraBody(camera: Camera, change: Record<string, unknown> = {})
 		driver: camera.driver,
 		enabled: camera.enabled,
 		record: camera.record,
+		record_stream: camera.record_stream,
 		auto_update: camera.auto_update,
 		picture_seconds: camera.picture_seconds,
 		prebuffer_seconds: camera.prebuffer_seconds,

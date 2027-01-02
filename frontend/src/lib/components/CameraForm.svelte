@@ -106,6 +106,7 @@
 			enabled,
 			// What it records is set on its page; it stays as it is now.
 			record: camera?.record ?? 'off',
+			record_stream: camera?.record_stream ?? 'main',
 			auto_update: camera?.auto_update ?? false,
 			picture_seconds: camera?.picture_seconds ?? null,
 			triggers: camera?.triggers ?? null,

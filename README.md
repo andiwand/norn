@@ -146,6 +146,7 @@ cameras:
     url: rtsp://user:password@192.168.1.20:554/stream1
     substream: rtsp://user:password@192.168.1.20:554/stream2 # optional, for the grid
     record: continuous # default: off
+    record_stream: sub # what that records: main (default), or a small stream to save space
     picture_seconds: 60 # its own (also clip_seconds, prebuffer_seconds, triggers, schedule)
 
   garden:

@@ -147,6 +147,7 @@ class Camera:
             "driver": self.config.driver,
             "enabled": self.config.enabled,
             "record": self.config.record,
+            "record_stream": self.config.record_stream,
             # Never the passwords: which secrets are set, and addresses with the password hidden.
             "options": public(self.config.options)[0],
             "secrets": public(self.config.options)[1],
@@ -267,7 +268,9 @@ class Hub:
         await self._build_cameras()
         await self.go2rtc.start(self.streams())
         self.away = self.config.away.now()
-        await self.recorder.start(self.config, self.streams(), self.transcoded(), self.away)
+        await self.recorder.start(
+            self.config, self.streams(), self.transcoded(), self.away, self.continuous_streams()
+        )
         self._watcher = asyncio.create_task(self._watch_config(), name="config-watcher")
         self._poller = asyncio.create_task(self._poll_devices(), name="device-poller")
         self._away_task = asyncio.create_task(self._watch_away(), name="away")
@@ -316,6 +319,16 @@ class Hub:
             for cid, cam in self.cameras.items()
             if (own := self.go2rtc_streams(cam)) and own[0][1].codec == "mjpeg"
         }
+
+    def continuous_streams(self) -> dict[str, tuple[str, bool]]:
+        """What a continuous recording of each camera reads: the go2rtc name of the stream the
+        user chose (the main one when the camera lacks it), and whether it must be encoded."""
+        found = {}
+        for cid, cam in self.cameras.items():
+            if own := self.go2rtc_streams(cam):
+                sid, s = next((x for x in own if x[0] == cam.config.record_stream), own[0])
+                found[cid] = (stream_name(cid, sid), s.codec == "mjpeg")
+        return found
 
     async def refresh_device(self, camera_id: str) -> None:
         """Read a camera's state and check its firmware against the catalogue."""
@@ -591,7 +604,9 @@ class Hub:
             await self.go2rtc.apply(streams)
         except Go2rtcUnavailableError as e:
             log.error("go2rtc didn't take the new streams: %s", e)
-        await self.recorder.apply(self.config, streams, self.transcoded(), self.away)
+        await self.recorder.apply(
+            self.config, streams, self.transcoded(), self.away, self.continuous_streams()
+        )
         self.bus.publish("cameras.changed")
 
     def camera_json(self, camera_id: str) -> dict[str, Any]:
@@ -619,11 +634,13 @@ class Hub:
         storage = await self.storage()
         now = datetime.now()
         retention = self.config.recording.retention_days
+        # The buffer measures the main stream: that says nothing about a recording of another one.
+        small = {cid for cid, (name, _) in self.continuous_streams().items() if name != cid}
 
         def compute() -> dict[str, Any]:
             items = self.library.list(limit=1_000_000, since=now - history(retention))
-            # Bitrates of cameras without a buffer, from their recent continuous files.
-            bitrates = self.recorder.bitrates()
+            # The other bitrates come from the recent continuous files.
+            bitrates = {c: rate for c, rate in self.recorder.bitrates().items() if c not in small}
             for r in items:
                 if r.trigger == "continuous" and r.duration and r.camera not in bitrates:
                     bitrates[r.camera] = r.size / r.duration
@@ -898,7 +915,7 @@ class Hub:
             self.away = away
             log.warning("away mode %s", "on" if away else "off")
             self.bus.publish("away.changed", {"away": away})
-        await self.recorder.apply(self.config, streams, self.transcoded(), away)
+        await self.recorder.apply(self.config, streams, self.transcoded(), away, self.continuous_streams())
         await self._apply_mqtt()
         self.bus.publish("cameras.changed")
         # Read new cameras right away instead of at the next poll.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recordings: a continuous recording can take a camera's small stream (`record_stream`, or **Record
+  continuously** in its recording settings), for a fraction of the space. Clips stay in full quality.
 - Recordings: a detection's clip during which someone pressed Record stays until it is deleted, like
   other manual recordings. Before, it expired with the detections.
 

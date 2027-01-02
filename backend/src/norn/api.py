@@ -67,6 +67,7 @@ class CameraBody(BaseModel):
     driver: str
     enabled: bool = True
     record: Literal["off", "continuous"] = "off"
+    record_stream: str = "main"
     auto_update: bool = False
     picture_seconds: int | None = None
     prebuffer_seconds: int | None = None

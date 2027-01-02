@@ -303,6 +303,9 @@ class CameraConfig(BaseModel):
     driver: str = Field(min_length=1)
     enabled: bool = True
     record: Literal["off", "continuous"] = "off"
+    # The stream a continuous recording takes, by id: a small one (sub) needs far less space.
+    # Clips always take the best one, and so does this when the camera lacks the chosen stream.
+    record_stream: str = "main"
     # Install new firmware by itself, where the driver can fetch it from the vendor.
     auto_update: bool = False
     # Overrides of the global recording settings for this camera; None: the global value.

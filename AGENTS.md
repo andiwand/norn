@@ -49,7 +49,8 @@ image or the PyPI package `norn-hub`. The name may change later.
     `<config dir>/.norn/go2rtc.yaml` (block YAML: go2rtc edits that file itself), and syncs streams through its API. Stream names: the main
     stream is the camera id, others `<id>_<stream>`.
   - `recorder.py`: FFmpeg with `-c:v copy` from go2rtc's RTSP. Continuous: the segment muxer,
-    into day folders made in advance (it can't make folders). Clips: one FFmpeg per clip, plus a
+    into day folders made in advance (it can't make folders), from the camera's `record_stream`
+    (`hub.continuous_streams`; buffer and clips always take the main one). Clips: one FFmpeg per clip, plus a
     thumbnail and a JSON sidecar.
     Three storage stages: a `Buffer` per camera writes ~2 s MPEG-TS pieces into `NORN_BUFFER`
     (RAM) so a clip can start before its trigger (a clip "claims" pieces so pruning keeps them);

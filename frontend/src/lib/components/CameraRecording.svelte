@@ -24,6 +24,27 @@
 	const initial = untrack(() => camera);
 
 	let record = $state(initial.record);
+	let recordStream = $state(initial.record_stream);
+	// The camera's own streams, best first (not the one Norn makes for weak connections).
+	const recordable = $derived(camera.streams.filter((s) => !s.transcoded));
+	const recordChoices = $derived<[string, string][]>([
+		['off', 'Off'],
+		...(recordable.length > 1
+			? recordable.map((s): [string, string] => [s.id, s.label])
+			: [['main', 'On'] as [string, string]])
+	]);
+	// A stream the camera doesn't have (now): its best one records, as on the server.
+	const recordChoice = $derived(
+		record === 'off'
+			? 'off'
+			: recordChoices.some(([id]) => id === recordStream)
+				? recordStream
+				: recordChoices[1][0]
+	);
+	function chooseRecord(choice: string) {
+		record = choice === 'off' ? 'off' : 'continuous';
+		if (choice !== 'off') recordStream = choice;
+	}
 	let pictureSeconds = $state(initial.picture_seconds);
 	let triggers = $state(initial.triggers);
 	let schedule = $state<Window[] | null>(initial.schedule);
@@ -74,6 +95,7 @@
 
 	const own = $derived({
 		record,
+		record_stream: recordStream,
 		picture_seconds: pictureSeconds,
 		triggers,
 		schedule,
@@ -84,6 +106,7 @@
 	// What was saved last, to tell what changed.
 	let before = $state({
 		record: initial.record,
+		record_stream: initial.record_stream,
 		picture_seconds: initial.picture_seconds,
 		triggers: initial.triggers,
 		schedule: initial.schedule,
@@ -155,21 +178,14 @@
 </script>
 
 <div class="-mx-4 divide-y divide-line border-y border-line">
-	<label class="flex cursor-pointer items-center justify-between gap-4 px-5 py-3.5">
-		<span>
-			<span class="block text-sm font-medium">Record continuously</span>
-			<span class="block text-xs text-muted"
-				>Keep everything, in files of a few minutes. Clips work either way.</span
-			>
-		</span>
-		<input
-			type="checkbox"
-			role="switch"
-			class="switch"
-			checked={record === 'continuous'}
-			onchange={(e) => (record = e.currentTarget.checked ? 'continuous' : 'off')}
-		/>
-	</label>
+	<ChoiceSetting
+		label="Record continuously"
+		hint={recordable.length > 1
+			? 'Keep everything, in files of a few minutes. A small stream takes far less space; clips work either way, always from the best stream.'
+			: 'Keep everything, in files of a few minutes. Clips work either way.'}
+		bind:value={() => recordChoice, chooseRecord}
+		choices={recordChoices}
+	/>
 	<IntervalSetting
 		label="Pictures"
 		hint="A picture on a timer. They expire like other automatic recordings."

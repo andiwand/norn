@@ -406,3 +406,38 @@ def test_preset_ids_and_firmware_size(client: TestClient, monkeypatch: pytest.Mo
     assert client.put(f"/api/cameras/{camera}/presets/Bad Id", json={"name": "X"}).status_code == 400
     monkeypatch.setattr(api, "FIRMWARE_MAX", 10)
     assert client.post(f"/api/cameras/{camera}/firmware", content=b"x" * 11).status_code == 413
+
+
+def test_record_stream(client: TestClient, settings: Settings) -> None:
+    hub = client.app.state.hub  # type: ignore[attr-defined]
+    assert client.get("/api/cameras/demo").json()["record_stream"] == "main"
+    assert hub.continuous_streams()["demo"] == ("demo", False)
+
+    body = {"name": "Demo camera", "driver": "demo", "record": "continuous", "record_stream": "sub"}
+    assert client.put("/api/cameras/demo", json=body).json()["record_stream"] == "sub"
+    assert hub.continuous_streams()["demo"] == ("demo_sub", False)
+    assert "record_stream: sub" in settings.config_path.read_text()
+
+    # The camera doesn't have the stream (any more): the main one, rather than nothing.
+    client.put("/api/cameras/demo", json=body | {"streams": ["main"]})
+    assert hub.continuous_streams()["demo"] == ("demo", False)
+
+    # The default stays out of the file.
+    client.put("/api/cameras/demo", json=body | {"record_stream": "main"})
+    assert "record_stream" not in settings.config_path.read_text()
+
+
+def test_forecast_of_a_small_stream_ignores_the_buffers_bitrate(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = client.app.state.hub  # type: ignore[attr-defined]
+    monkeypatch.setattr(hub.recorder, "bitrates", lambda: {"demo": 1000.0})  # of the main stream
+    body = {"name": "Demo camera", "driver": "demo", "record": "continuous"}
+
+    def triggers() -> set[str]:
+        return {t["trigger"] for t in client.get("/api/forecast").json()["triggers"]}
+
+    client.put("/api/cameras/demo", json=body)
+    assert "continuous" in triggers()
+    client.put("/api/cameras/demo", json=body | {"record_stream": "sub"})
+    assert "continuous" not in triggers()  # not known until its first file

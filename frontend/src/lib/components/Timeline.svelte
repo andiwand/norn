@@ -328,7 +328,9 @@
 	function openAt(camera: string, at: number) {
 		const row = rows.find((r) => r.camera.id === camera);
 		if (!row) return;
-		const video = row.videos.find((i) => i.t <= at && at <= Math.max(i.end, i.t + 1000));
+		// A clip before the continuous file of the same time, which may be from a small stream.
+		const there = row.videos.filter((i) => i.t <= at && at <= Math.max(i.end, i.t + 1000));
+		const video = there.find((i) => i.r.trigger !== 'continuous') ?? there[0];
 		if (video) {
 			onopen(video.r, Math.max(0, (at - video.t) / 1000));
 			return;
