@@ -46,7 +46,7 @@ from typing import Any
 from .config import Config
 from .events import EventBus
 from .go2rtc import Go2rtc, Go2rtcUnavailableError
-from .recordings import OBJECTS, SUFFIXES, Library, disk, folder_size
+from .recordings import OBJECTS, SUFFIXES, Library, disk, folder_size, stream_id
 from .settings import Settings
 
 log = logging.getLogger("norn.recorder")
@@ -457,6 +457,8 @@ class Recorder:
         self.available = settings.go2rtc_mode != "off" and shutil.which(settings.ffmpeg_bin) is not None
         self._continuous: dict[str, asyncio.Task[None]] = {}
         self._continuous_args: dict[str, tuple[str, str, int, bool]] = {}
+        # When each continuous recording began, and the id of its stream: whose file is whose.
+        self._runs: dict[str, list[tuple[datetime, str]]] = {}
         # Continuous recordings that were stopped and whose FFmpeg may still finish its file.
         self._stopping: dict[str, asyncio.Task[None]] = {}
         self._buffers: dict[str, Buffer] = {}
@@ -562,6 +564,8 @@ class Recorder:
             if cid not in self._continuous:
                 self._ensure_days(cid)
                 self._continuous_args[cid] = args
+                began = datetime.now().replace(microsecond=0)  # as in the files' names
+                self._runs.setdefault(cid, []).append((began, stream_id(cid, args[1])))
                 self._continuous[cid] = asyncio.create_task(self._run_continuous(*args), name=f"rec-{cid}")
         for cid, (length, encode) in buffers.items():
             if cid not in self._buffers:
@@ -1040,12 +1044,25 @@ class Recorder:
             )
             if code != 0:
                 log.info("no thumbnail for %s: %s", path.name, error)
+            stream = self._stream_of(camera, path)
+            if stream != "main":  # the forecast tells them apart by this
+                text = json.dumps({"stream": stream}, indent=2) + "\n"
+                await asyncio.to_thread(path.with_suffix(".json").write_text, text)
             moved = await self._to_library(camera, path)
             if moved:
                 self.bus.publish(
                     "recording.finished",
                     {"camera": camera, "id": _id(moved), "trigger": "continuous"},
                 )
+
+    def _stream_of(self, camera: str, path: Path) -> str:
+        """The id of the stream a continuous file is from: the recording that ran when it began."""
+        try:
+            start = datetime.strptime(f"{path.parent.name} {path.stem[:8]}", "%Y-%m-%d %H-%M-%S")
+        except ValueError:
+            return "main"
+        streams = [stream for began, stream in self._runs.get(camera, []) if began <= start]
+        return streams[-1] if streams else "main"
 
     async def _recover(self) -> None:
         """After a stop or crash: finish what the temporary storage still holds."""

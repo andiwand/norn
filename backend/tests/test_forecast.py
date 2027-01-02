@@ -72,3 +72,24 @@ def test_a_timed_trigger_is_measured_from_its_own_first_recording() -> None:
     items = [rec("door", "motion", 144, 1000)] + [rec("door", "continuous", h, 6_000_000) for h in (1, 2)]
     triggers = {t["trigger"]: t for t in forecast(config(), items, {}, free=None, now=NOW)["triggers"]}
     assert abs(triggers["continuous"]["per_day"] - 144_000_000) < 1_000_000
+
+
+def test_after_a_switch_only_the_new_streams_files_count() -> None:
+    def sub(hours_ago: float, size: int = 1_000_000) -> Recording:
+        r = rec("door", "continuous", hours_ago, size)
+        r.meta["stream"] = "sub"
+        return r
+
+    def rate(items: list[Recording], bitrates: dict[str, float] | None = None) -> dict:
+        result = forecast(config(), items, bitrates or {}, free=None, now=NOW, streams={"door": "sub"})
+        return {t["trigger"]: t for t in result["triggers"]}
+
+    main = [rec("door", "continuous", h, 60_000_000) for h in range(5, 100)]
+    assert "continuous" not in rate(main)  # its own rate isn't known yet
+    assert rate(main, {"door": 10.0})["continuous"]["per_day"] == 10 * 86400
+    # An earlier time on the small stream doesn't count either: there is a gap after it.
+    items = [sub(120), *main, *(sub(h) for h in (1, 2, 3, 4))]
+    assert rate(items)["continuous"]["per_day"] == 24_000_000
+    # Clips are still measured since the camera records, whatever the stream.
+    clips = [*main, rec("door", "motion", 1, 99_000_000)]
+    assert abs(rate(clips)["motion"]["per_day"] - 24_000_000) < 1_000_000

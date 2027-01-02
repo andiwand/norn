@@ -77,6 +77,12 @@ class Recording:
         by_hand = isinstance(events, list) and any(trigger in events for trigger in KEPT)
         return self.trigger in KEPT or by_hand or self.pinned
 
+    @property
+    def stream(self) -> str:
+        """The camera's stream a continuous file is from; the sidecar names it unless it's main."""
+        stream = self.meta.get("stream")
+        return stream if isinstance(stream, str) else "main"
+
     def to_json(self, retention_days: int = 0) -> dict[str, Any]:
         end = None if self.kept else expires(self.start, self.trigger, retention_days)
         return {
@@ -98,6 +104,11 @@ class Recording:
 
 class InvalidPathError(ValueError):
     pass
+
+
+def stream_id(camera: str, name: str) -> str:
+    """The id of a camera's stream, from its go2rtc name (`hub.stream_name`)."""
+    return "main" if name == camera else name.removeprefix(f"{camera}_")
 
 
 def folder_size(root: Path, skip: Path | None = None) -> tuple[int, int]:
@@ -357,7 +368,7 @@ class Library:
             )
         duration = meta.get("duration")
         if not isinstance(duration, int | float):
-            # A continuous file has no sidecar: it was last written when it ended.
+            # A continuous file has no duration in a sidecar: it was last written when it ended.
             seconds = datetime.fromtimestamp(stat.st_mtime) - start
             duration = seconds.total_seconds() if 0 < seconds.total_seconds() < 6 * 3600 else None
         return Recording(

@@ -441,3 +441,20 @@ def test_forecast_of_a_small_stream_ignores_the_buffers_bitrate(
     assert "continuous" in triggers()
     client.put("/api/cameras/demo", json=body | {"record_stream": "sub"})
     assert "continuous" not in triggers()  # not known until its first file
+
+
+def test_mjpeg_found_by_probing_is_encoded(client: TestClient) -> None:
+    from norn.probe import StreamProbe
+
+    body = {"name": "Door", "driver": "rtsp", "url": "rtsp://c/1", "substream": "rtsp://c/2"}
+    client.post("/api/cameras", json=body | {"id": "door", "record": "continuous", "record_stream": "sub"})
+    hub = client.app.state.hub  # type: ignore[attr-defined]
+    h264 = StreamProbe(ok=True, width=2560, height=1440, codec="h264")
+    mjpeg = StreamProbe(ok=True, width=640, height=360, codec="mjpeg")
+    hub.cameras["door"].concurrent = True
+    hub.cameras["door"].probe = {"main": h264, "sub": mjpeg}
+    assert hub.continuous_streams()["door"] == ("door_sub", True)
+    assert "door" not in hub.transcoded()  # its clips come from the main stream: copied
+    hub.cameras["door"].probe = {"main": StreamProbe(ok=True, width=2560, codec="mjpeg"), "sub": h264}
+    hub.cameras["door"].config.streams = ["main"]
+    assert "door" in hub.transcoded()

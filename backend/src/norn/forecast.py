@@ -37,14 +37,21 @@ class Rate:
         return self.per_day * retention_days
 
 
-def measured(recordings: list[Recording], now: datetime) -> list[Rate]:
-    """Bytes per day by camera and trigger, from the recordings of the last week."""
+def measured(recordings: list[Recording], now: datetime, streams: dict[str, str] | None = None) -> list[Rate]:
+    """Bytes per day by camera and trigger, from the recordings of the last week. `streams`: the
+    stream each camera's continuous recording takes now (default: main); files from before it was
+    switched to that one say nothing about what comes."""
     since = now - WINDOW
+    switched: dict[str, datetime] = {}  # the last continuous file of another stream
+    for r in recordings:
+        if r.trigger == "continuous" and r.stream != (streams or {}).get(r.camera, "main"):
+            switched[r.camera] = max(switched.get(r.camera, r.start), r.start)
     groups: dict[tuple[str, str], list[Recording]] = defaultdict(list)
     first_of: dict[str, datetime] = {}  # since when each camera has recordings at all
     for r in recordings:
         if r.start >= since:
-            groups[(r.camera, r.trigger)].append(r)
+            if r.trigger != "continuous" or r.camera not in switched or r.start > switched[r.camera]:
+                groups[(r.camera, r.trigger)].append(r)
             first_of[r.camera] = min(first_of.get(r.camera, r.start), r.start)
     rates = []
     for (camera, trigger), items in groups.items():
@@ -83,8 +90,10 @@ def forecast(
     free: int | None,
     now: datetime | None = None,
     used: int | None = None,
+    streams: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """`free`: bytes free on the recordings' disk; `used`: bytes the recordings take now."""
+    """`free`: bytes free on the recordings' disk; `used`: bytes the recordings take now;
+    `streams`: the stream each camera's continuous recording takes."""
     now = now or datetime.now()
     retention = config.recording.retention_days
     pictures: dict[str, list[int]] = defaultdict(list)
@@ -95,7 +104,7 @@ def forecast(
 
     rates = {(r.camera, r.trigger): r for r in estimated(config, bitrates, picture_sizes)}
     # A measured rate replaces the estimate, as soon as there is one.
-    for rate in measured(recordings, now):
+    for rate in measured(recordings, now, streams):
         rates[(rate.camera, rate.trigger)] = rate
     # A trigger that is off now records nothing more, whatever it did last week.
     for key, rate in list(rates.items()):

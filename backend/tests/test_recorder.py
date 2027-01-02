@@ -348,3 +348,21 @@ async def test_the_continuous_recording_reads_that_stream_into_the_cameras_folde
     (cmd,) = commands
     assert cmd[cmd.index("-i") + 1].endswith("/c_sub")
     assert Path(cmd[-1]).parent.parent == recorder.temp.path("c")
+
+
+async def test_a_continuous_file_notes_its_stream_unless_it_is_the_main_one(
+    recorder: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def ok(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        return 0, ""
+
+    monkeypatch.setattr("norn.recorder.run", ok)
+    day = "2026-11-15"
+    at = datetime.fromisoformat
+    recorder._runs["c"] = [(at(f"{day}T08:00:00"), "main"), (at(f"{day}T09:00:00"), "sub")]
+    for name in ("08-50-00", "09-00-00", "09-10-00"):
+        touch(recorder.temp.path("c", day, f"{name}_continuous.mp4"))
+    await recorder._move_finished(everything=True)
+    streams = {r.name[:8]: r.stream for r in recorder.library.list(limit=10)}
+    assert streams == {"08-50-00": "main", "09-00-00": "sub", "09-10-00": "sub"}
+    assert not recorder.library.path("c", day, "08-50-00_continuous.json").exists()

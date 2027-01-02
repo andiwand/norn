@@ -4,6 +4,11 @@
 
 - Recordings: a continuous recording can take a camera's small stream (`record_stream`, or **Record
   continuously** in its recording settings), for a fraction of the space. Clips stay in full quality.
+- Recordings: MJPEG streams that only probing recognizes (RTSP, ONVIF and Dahua cameras) are encoded to
+  H.264 when recorded, so browsers can play them. As with other MJPEG cameras, they are buffered
+  only when the camera sets its own pre-recording time.
+- Storage forecast: after switching the stream of a continuous recording, it follows the new one
+  right away, not over a week.
 - Recordings: a detection's clip during which someone pressed Record stays until it is deleted, like
   other manual recordings. Before, it expired with the detections.
 

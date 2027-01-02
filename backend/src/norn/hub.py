@@ -54,7 +54,7 @@ from .notify import Notifier
 from .pilot import Pilot
 from .probe import StreamProbe, probe_all, probeable
 from .recorder import Recorder, ffprobe_of
-from .recordings import Library
+from .recordings import Library, stream_id
 from .resources import Resources
 from .secrets import public
 from .settings import Settings
@@ -317,8 +317,14 @@ class Hub:
         return {
             cid
             for cid, cam in self.cameras.items()
-            if (own := self.go2rtc_streams(cam)) and own[0][1].codec == "mjpeg"
+            if (own := self.go2rtc_streams(cam)) and self._is_mjpeg(cam, own[0][1])
         }
+
+    @staticmethod
+    def _is_mjpeg(camera: Camera, s: Stream) -> bool:
+        """As the driver says, or else as probing found: some drivers can't know."""
+        p = (camera.probe or {}).get(s.id)
+        return (s.codec or (p.codec if p else None)) == "mjpeg"
 
     def continuous_streams(self) -> dict[str, tuple[str, bool]]:
         """What a continuous recording of each camera reads: the go2rtc name of the stream the
@@ -327,7 +333,7 @@ class Hub:
         for cid, cam in self.cameras.items():
             if own := self.go2rtc_streams(cam):
                 sid, s = next((x for x in own if x[0] == cam.config.record_stream), own[0])
-                found[cid] = (stream_name(cid, sid), s.codec == "mjpeg")
+                found[cid] = (stream_name(cid, sid), self._is_mjpeg(cam, s))
         return found
 
     async def refresh_device(self, camera_id: str) -> None:
@@ -635,17 +641,20 @@ class Hub:
         now = datetime.now()
         retention = self.config.recording.retention_days
         # The buffer measures the main stream: that says nothing about a recording of another one.
-        small = {cid for cid, (name, _) in self.continuous_streams().items() if name != cid}
+        streams = {cid: stream_id(cid, name) for cid, (name, _) in self.continuous_streams().items()}
 
         def compute() -> dict[str, Any]:
             items = self.library.list(limit=1_000_000, since=now - history(retention))
             # The other bitrates come from the recent continuous files.
-            bitrates = {c: rate for c, rate in self.recorder.bitrates().items() if c not in small}
+            bitrates = {c: rate for c, rate in self.recorder.bitrates().items() if streams.get(c) == "main"}
             for r in items:
-                if r.trigger == "continuous" and r.duration and r.camera not in bitrates:
+                if r.trigger != "continuous" or not r.duration or r.camera in bitrates:
+                    continue
+                if r.stream == streams.get(r.camera, "main"):
                     bitrates[r.camera] = r.size / r.duration
             recordings = storage["recordings"]
-            return forecast(self.config, items, bitrates, recordings["free"], now, recordings["used"])
+            free, used = recordings["free"], recordings["used"]
+            return forecast(self.config, items, bitrates, free, now, used, streams)
 
         return await asyncio.to_thread(compute)
 
@@ -1213,8 +1222,7 @@ class Hub:
         but for the low stream: it's small, and only made while watched."""
         if s.id == LOW and self.needs_low(camera):
             return True
-        p = (camera.probe or {}).get(s.id)
-        return (s.codec or (p.codec if p else None)) != "mjpeg" and not s.source.startswith("ffmpeg:")
+        return not self._is_mjpeg(camera, s) and not s.source.startswith("ffmpeg:")
 
     def ready_streams(self, camera: Camera) -> set[str]:
         """The camera's stream ids kept ready: as set, else the Live page's (sub, else main)."""
